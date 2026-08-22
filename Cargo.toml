@@ -1,0 +1,45 @@
+[package]
+name = "gargantuan-telemetry"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+license = "MPL-2.0"
+description = "Optional consent-gated telemetry boundary for Gargantuan"
+repository = "https://github.com/gmoddev/gargantuan-telemetry"
+
+[lib]
+name = "gargantuan_telemetry"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = []
+developer-http = []
+
+[dependencies]
+rand = "=0.9.2"
+serde = { version = "=1.0.228", features = ["derive"] }
+serde_json = "=1.0.145"
+sysinfo = { version = "=0.39.6", default-features = false, features = ["system"] }
+ureq = { version = "=3.4.0", default-features = false, features = ["rustls"] }
+uuid = { version = "=1.18.1", features = ["v4", "serde"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_IO",
+    "Win32_System_Kernel",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+tempfile = "=3.23.0"
+
+[profile.release]
+panic = "unwind"
+strip = "symbols"
+lto = "thin"
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"

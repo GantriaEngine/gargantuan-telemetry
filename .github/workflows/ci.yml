@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install 1.98.0 --profile minimal --component rustfmt,clippy
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --all-features -- -D warnings
+      - run: cargo test --all-features
+      - run: cargo build --release
+      - run: cmake -S . -B build/native -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build/native --config Release
+      - name: Native ABI harness (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: build/native/Release/gargantuan_telemetry_abi_harness.exe target/release/gargantuan_telemetry.dll $env:RUNNER_TEMP
+      - name: Windows unhandled crash subprocess
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $CrashDirectory = Join-Path $env:RUNNER_TEMP 'gargantuan-crash-probe'
+          New-Item -ItemType Directory -Path $CrashDirectory | Out-Null
+          $Process = Start-Process -FilePath 'build/native/Release/gargantuan_telemetry_abi_harness.exe' -ArgumentList @('target/release/gargantuan_telemetry.dll', $CrashDirectory, '--crash-probe') -PassThru -Wait -WindowStyle Hidden
+          if ($Process.ExitCode -ne 77) { throw "Prior crash handler was not chained (exit $($Process.ExitCode))." }
+          $Pending = Join-Path $CrashDirectory 'gargantuan-crash-v1-pending.bin'
+          if (-not (Test-Path -LiteralPath $Pending)) { throw 'Crash observer did not create a pending record.' }
+          $Magic = [Text.Encoding]::ASCII.GetString((Get-Content -LiteralPath $Pending -AsByteStream -TotalCount 7))
+          if ($Magic -ne 'GTLCRS1') { throw 'Crash record magic is invalid.' }
+          & 'build/native/Release/gargantuan_telemetry_abi_harness.exe' 'target/release/gargantuan_telemetry.dll' $CrashDirectory
+          if ($LASTEXITCODE -ne 0) { throw 'Next-launch crash recovery harness failed.' }
+          if (Get-ChildItem -LiteralPath $CrashDirectory -Filter 'gargantuan-crash-v1-*') { throw 'Crash revocation did not purge recovered records.' }
+      - name: Native ABI harness (Linux)
+        if: runner.os == 'Linux'
+        run: build/native/gargantuan_telemetry_abi_harness target/release/libgargantuan_telemetry.so "$RUNNER_TEMP"
+      - name: Native ABI harness (macOS)
+        if: runner.os == 'macOS'
+        run: build/native/gargantuan_telemetry_abi_harness target/release/libgargantuan_telemetry.dylib "$RUNNER_TEMP"
+      - name: C# ABI smoke (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: dotnet run --project bindings/csharp/Smoke/GargantuanTelemetry.Smoke.csproj -- target/release/gargantuan_telemetry.dll $env:RUNNER_TEMP

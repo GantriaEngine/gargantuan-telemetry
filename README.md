@@ -1,7 +1,8 @@
 ---
-status: planned
-authority: non-normative
+status: current
+authority: repository
 owner: process-integration
+implementation_status: standalone-v1
 targets:
   - gargantuan
   - gargantuan-studio
@@ -10,7 +11,20 @@ targets:
 
 # Gargantuan Optional Telemetry Boundary
 
-This repository currently contains an implementation proposal, not a telemetry implementation or a stable ABI.
+This repository contains the standalone Gargantuan Telemetry V1 implementation and its normative C ABI. The Rust library, C consumer harness, C# binding/smoke harness, privacy schema, bounded queue/worker, coarse process metrics, HTTPS transport, crash spool, and Windows unhandled-crash observer are implemented here.
+
+Engine, Studio, EditorHost, Node, and MCP integration remain future consumer work and are intentionally absent.
+
+## Build and verify
+
+```text
+cargo fmt --check
+cargo clippy --all-targets --all-features -- -D warnings
+cargo test --all-features
+cargo build --release
+```
+
+The normative contract is [`include/gargantuan_telemetry.h`](include/gargantuan_telemetry.h). See [`docs/ABI.md`](docs/ABI.md), [`docs/PrivacySchema.md`](docs/PrivacySchema.md), [`docs/CrashSafety.md`](docs/CrashSafety.md), and [`docs/Operations.md`](docs/Operations.md).
 
 ## 1. Decision
 
@@ -53,7 +67,7 @@ Crash Reports and Performance Snapshots are independent categories and both defa
 
 ## 4. Component and ownership
 
-The public component is `gmoddev/gargantuan-telemetry`. The recommended implementation is a Rust `cdylib` exposing only a C-compatible ABI:
+The public component is `gmoddev/gargantuan-telemetry`. It is implemented as a Rust `cdylib` exposing only a C-compatible ABI:
 
 ```toml
 [lib]
@@ -203,7 +217,7 @@ Normal shutdown may request a strictly bounded best-effort flush. Unsent perform
 
 ## 14. Transport and backend independence
 
-The internal shape is `event producer -> bounded queue -> EventSink`. V1 provides `HttpsSink` and test `FileSink`/`MemorySink`. Custom builds may use a self-hosted collector, OpenTelemetry/Sentry bridge, local crash database, or enterprise sink while preserving the ABI.
+The internal shape is `event producer -> bounded queue -> EventSink`. V1 provides `HttpsSink` and a test-only `MemorySink`; no production file fallback exists. Custom builds may use a self-hosted collector, OpenTelemetry/Sentry bridge, local crash database, or enterprise sink while preserving the ABI.
 
 The DLL does not require Gargantuan Node semantics. An official service may later use `gargantuan-node`, but server placement does not alter Engine/Studio integration.
 
@@ -211,15 +225,15 @@ Server responses are limited to success/failure and bounded retry/backoff advice
 
 EditorHost stdout is a protocol channel. Production telemetry emits no console output. Explicit developer diagnostics are bounded and file-based or host-routed, never stdout.
 
-## 15. Initial implementation scope
+## 15. Standalone V1 scope
 
-The shared library includes the Rust C ABI, consent state, envelope, bounded queue, at most one worker, HTTPS and test sinks, bounded crash spool, Windows minimal unhandled crash observer, and coarse process metrics.
+This repository implements the Rust C ABI, consent state, envelope, bounded queue, at most one worker, HTTPS and memory test sinks, bounded crash spool, Windows minimal unhandled crash observer, coarse process metrics, and standalone C/C# contract harnesses.
 
-Engine integration includes exact-path loading, process initialization, phase updates, controlled-fatal reporting, optional crash observation, frame accumulator, EditorHost launch-policy handling, and no protocol change. Studio integration includes exact-path `NativeLibrary` loading, null fallback, persisted consent, managed fatal reporting, process snapshots, and child policy propagation.
+Future Engine integration includes exact-path loading, process initialization, phase updates, controlled-fatal reporting, optional crash observation, frame accumulation, and EditorHost launch-policy handling without a protocol change. Future Studio integration includes exact-path `NativeLibrary` loading, null fallback, persisted consent, managed fatal reporting, process snapshots, and child policy propagation. None of that host integration is implemented here.
 
 Deferred: minidumps, screenshots, logs, arbitrary/custom events, project statistics, usage analytics, identity, remote configuration/flags, dynamic plugins, DLL download/repair, project/game Luau exposure, telemetry RPC, per-frame FFI, and Tracy uploads.
 
-## 16. Planned repository structure
+## 16. Repository structure
 
 ```text
 Cargo.toml
@@ -269,6 +283,6 @@ Tests must cover:
 
 ## 19. Relationship to current Gargantuan architecture
 
-This proposal refines the planned “Optional crash diagnostics and telemetry” direction in Gargantuan’s future-architecture document. It preserves the current verified boundaries: EditorHost remains the versioned public process boundary, Studio remains a non-authoritative projection, process/platform handles do not cross public boundaries implicitly, and bounded inputs/queues/failure behavior are part of every boundary.
+This implementation realizes the standalone side of the planned “Optional crash diagnostics and telemetry” direction in Gargantuan’s future-architecture document. It preserves the current verified boundaries: EditorHost remains the versioned public process boundary, Studio remains a non-authoritative projection, process/platform handles do not cross public boundaries implicitly, and bounded inputs/queues/failure behavior are part of every boundary.
 
 No current Engine, Studio, EditorHost protocol, or Node implementation is changed by this document.
