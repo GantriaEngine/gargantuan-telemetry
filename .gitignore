@@ -1,0 +1,6 @@
+/target/
+*.pdb
+*.dll
+*.so
+*.dylib
+*.telemetry-spool
