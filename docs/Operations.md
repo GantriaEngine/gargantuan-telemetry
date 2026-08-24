@@ -11,7 +11,7 @@
 | Events per batch | 16 |
 | Encoded HTTP request | 64 KiB |
 | Response body read | 1 KiB |
-| Crash spool | 2 MiB / 128 records / 7 days |
+| Crash spool | 2 MiB total including an incoming record / 128 records / 7 days |
 | Performance events | 3 per process launch |
 | Flush wait | caller deadline capped at 2 seconds |
 
@@ -33,6 +33,6 @@ Only current-process CPU percentage, resident memory, available thread count, an
 
 ## Consent and lifecycle
 
-Categories are independent atomic bits. Enabling Crash Reports opens/recovers confined storage and installs the Windows observer; enabling Performance Snapshots does neither. Revocation immediately stops new category collection, purges its queue, restores/purges crash state when applicable, and stops the worker when neither category remains. A request already handed to the OS may finish; completed/in-flight uploads cannot be recalled.
+Categories are independent atomic bits. Enabling Crash Reports opens/recovers confined storage and installs the Windows observer; enabling Performance Snapshots does neither. Revocation immediately stops new category collection, purges its queue, restores/purges crash state when applicable, and stops the worker when neither category remains. Durable crash deletion makes at most three passes per call. If any owned entry cannot be enumerated or removed, revocation remains effective, retained cleanup state is retried by a later consent call or the first shutdown transition, and the call reports `STORAGE_UNAVAILABLE` rather than silently claiming deletion. A runtime already marked unhealthy still accepts each category's monotonic consent reduction independently and performs the same durable crash purge; it rejects any attempt to add a category while degraded. A request already handed to the OS may finish; completed/in-flight uploads cannot be recalled.
 
 Shutdown is thread-safe and idempotent. It rejects new collection, interrupts the worker/backoff, joins the single worker (bounded by the transport timeout when already in-flight), restores observer state, and leaves the dynamic library mapped. V1 is a one-initialization lifecycle per mapped process.

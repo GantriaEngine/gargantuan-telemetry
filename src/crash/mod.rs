@@ -27,10 +27,24 @@ impl CrashObserver {
         #[cfg(windows)]
         self.inner.uninstall();
     }
+
+    pub fn set_phase(&self, phase: u32) {
+        #[cfg(windows)]
+        self.inner.set_phase(phase);
+        #[cfg(not(windows))]
+        let _ = phase;
+    }
 }
 
 impl Drop for CrashObserver {
     fn drop(&mut self) {
         self.uninstall();
     }
+}
+
+#[cfg(test)]
+pub(crate) fn test_observer_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }

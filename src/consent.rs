@@ -15,12 +15,16 @@ impl ConsentState {
             .swap(bits(crash_reports, performance_snapshots), Ordering::AcqRel)
     }
 
+    pub fn current(&self) -> u8 {
+        self.0.load(Ordering::Acquire)
+    }
+
     pub fn allows(&self, category: u8) -> bool {
         self.0.load(Ordering::Acquire) & category != 0
     }
 
     pub fn any(&self) -> bool {
-        self.0.load(Ordering::Acquire) != 0
+        self.current() != 0
     }
 }
 

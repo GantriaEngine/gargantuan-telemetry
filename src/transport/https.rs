@@ -129,6 +129,7 @@ struct CollectorResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "developer-http")]
     use std::{
         io::{Read, Write},
         net::TcpListener,
@@ -136,8 +137,10 @@ mod tests {
         thread,
     };
 
+    #[cfg(feature = "developer-http")]
     static HTTP_TEST_LOCK: Mutex<()> = Mutex::new(());
 
+    #[cfg(feature = "developer-http")]
     fn http_test_lock() -> MutexGuard<'static, ()> {
         HTTP_TEST_LOCK
             .lock()

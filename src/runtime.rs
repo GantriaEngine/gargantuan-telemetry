@@ -142,8 +142,19 @@ impl Runtime {
     }
 
     pub fn set_consent(&self, crash: bool, performance: bool) -> u32 {
-        if let Some(status) = self.preflight() {
-            return status;
+        if self.shutting_down.load(Ordering::Acquire) {
+            return abi::SHUTTING_DOWN;
+        }
+        let current = self.consent.current();
+        let unhealthy = self.unhealthy.load(Ordering::Acquire);
+        if unhealthy
+            && ((crash && current & CRASH_REPORTS == 0)
+                || (performance && current & PERFORMANCE_SNAPSHOTS == 0))
+        {
+            return abi::INTERNAL_ERROR;
+        }
+        if crash && current & CRASH_REPORTS == 0 && self.purge_crash_spool().is_err() {
+            return abi::STORAGE_UNAVAILABLE;
         }
         let previous = self.consent.set(crash, performance);
         if previous & CRASH_REPORTS != 0 && !crash {
@@ -156,21 +167,18 @@ impl Runtime {
             {
                 observer.uninstall();
             }
-            if let Some(spool) = self
-                .spool
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .as_ref()
-            {
-                spool.purge();
-            }
-            *self
-                .spool
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         }
         if previous & PERFORMANCE_SNAPSHOTS != 0 && !performance {
             self.queue.purge(PERFORMANCE_SNAPSHOTS);
+        }
+        let purge_status = if !crash && self.purge_crash_spool().is_err() {
+            abi::STORAGE_UNAVAILABLE
+        } else {
+            abi::OK
+        };
+        if unhealthy {
+            self.stop_worker();
+            return purge_status;
         }
         if crash
             && previous & CRASH_REPORTS == 0
@@ -184,7 +192,7 @@ impl Runtime {
         } else {
             self.stop_worker();
         }
-        abi::OK
+        purge_status
     }
 
     pub fn set_phase(&self, phase: u32) -> u32 {
@@ -195,6 +203,14 @@ impl Runtime {
             return abi::INVALID_ARGUMENT;
         }
         self.phase.store(phase, Ordering::Release);
+        if let Some(observer) = self
+            .observer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+        {
+            observer.set_phase(phase);
+        }
         self.phases.set(phase, self.uptime_milliseconds());
         abi::OK
     }
@@ -353,7 +369,11 @@ impl Runtime {
         {
             observer.uninstall();
         }
-        abi::OK
+        if !self.consent.allows(CRASH_REPORTS) && self.purge_crash_spool().is_err() {
+            abi::STORAGE_UNAVAILABLE
+        } else {
+            abi::OK
+        }
     }
 
     pub fn mark_unhealthy(&self) {
@@ -397,6 +417,19 @@ impl Runtime {
             .observer
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(observer);
+        Ok(())
+    }
+
+    fn purge_crash_spool(&self) -> Result<(), ()> {
+        let mut slot = self
+            .spool
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(spool) = slot.as_ref() else {
+            return Ok(());
+        };
+        spool.purge()?;
+        *slot = None;
         Ok(())
     }
 
@@ -694,6 +727,55 @@ mod tests {
             thread::yield_now();
         }
         assert_eq!(runtime.set_phase(1), abi::INTERNAL_ERROR);
+        runtime.shutdown();
+    }
+
+    #[test]
+    fn unhealthy_runtime_still_honors_revocation_without_permitting_reenable() {
+        let _observer_lock = crate::crash::test_observer_lock();
+        let directory = tempfile::tempdir().unwrap();
+        let runtime = Runtime::new(config(directory.path(), true, true)).unwrap();
+        assert!(runtime.consent.allows(CRASH_REPORTS));
+        assert!(runtime.consent.allows(PERFORMANCE_SNAPSHOTS));
+        assert!(runtime.observer.lock().unwrap().is_some());
+        assert!(runtime.spool.lock().unwrap().is_some());
+        let spool = runtime.spool.lock().unwrap().as_ref().unwrap().clone();
+        let report = TelemetryCrashReportV1 {
+            struct_size: size_of::<TelemetryCrashReportV1>() as u32,
+            abi_version: 1,
+            crash_kind: 1,
+            current_phase: 0,
+            crash_code: 1,
+            process_uptime_milliseconds: 1,
+            frame_count: 0,
+            reserved: 0,
+            frames: [crate::abi::TelemetryFrameV1::default(); crate::abi::FRAME_CAPACITY],
+        };
+        let record_id = spool.write(&report, &[]).unwrap();
+        let record_path = directory
+            .path()
+            .join(format!("gargantuan-crash-v1-{record_id}.bin"));
+        assert!(record_path.exists());
+
+        spool.fail_next_purge_attempts_for_testing(3);
+        runtime.mark_unhealthy();
+        assert_eq!(runtime.set_consent(false, true), abi::STORAGE_UNAVAILABLE);
+        assert!(!runtime.consent.allows(CRASH_REPORTS));
+        assert!(runtime.consent.allows(PERFORMANCE_SNAPSHOTS));
+        assert!(runtime.observer.lock().unwrap().is_none());
+        assert!(runtime.spool.lock().unwrap().is_some());
+        assert!(record_path.exists());
+
+        assert_eq!(runtime.set_consent(false, true), abi::OK);
+        assert!(runtime.spool.lock().unwrap().is_none());
+        assert!(!record_path.exists());
+
+        assert_eq!(runtime.set_consent(false, false), abi::OK);
+        assert!(!runtime.consent.any());
+
+        assert_eq!(runtime.set_consent(true, false), abi::INTERNAL_ERROR);
+        assert_eq!(runtime.set_consent(false, true), abi::INTERNAL_ERROR);
+        assert!(!runtime.consent.any());
         runtime.shutdown();
     }
 }

@@ -16,6 +16,7 @@ const MAGIC: &[u8; 8] = b"GTLCRS1\0";
 const RECORD_VERSION: u32 = 1;
 const MAXIMUM_SPOOL_BYTES: u64 = 2 * 1024 * 1024;
 const MAXIMUM_RECORDS: usize = 128;
+const MAXIMUM_PURGE_ATTEMPTS: usize = 3;
 const RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const FILE_PREFIX: &str = "gargantuan-crash-v1-";
 const FILE_SUFFIX: &str = ".bin";
@@ -29,6 +30,8 @@ pub struct RecoveredCrash {
 
 pub struct CrashSpool {
     root: PathBuf,
+    #[cfg(test)]
+    purge_failures: std::sync::atomic::AtomicUsize,
 }
 
 impl CrashSpool {
@@ -41,7 +44,11 @@ impl CrashSpool {
         if !canonical.is_absolute() {
             return Err(());
         }
-        Ok(Self { root: canonical })
+        Ok(Self {
+            root: canonical,
+            #[cfg(test)]
+            purge_failures: std::sync::atomic::AtomicUsize::new(0),
+        })
     }
 
     pub fn write(
@@ -49,10 +56,10 @@ impl CrashSpool {
         report: &TelemetryCrashReportV1,
         phases: &[PhaseEntry],
     ) -> Result<String, ()> {
-        self.maintain()?;
+        let encoded = encode_record(report, phases, now_milliseconds());
+        self.maintain(encoded.len() as u64)?;
         let id = Uuid::new_v4().simple().to_string();
         let path = self.path_for(&id);
-        let encoded = encode_record(report, phases, now_milliseconds());
         let mut file = OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -65,7 +72,9 @@ impl CrashSpool {
 
     pub fn recover(&self) -> Vec<RecoveredCrash> {
         self.normalize_pending();
-        let _ = self.maintain();
+        if self.maintain(0).is_err() {
+            return Vec::new();
+        }
         self.owned_files()
             .into_iter()
             .take(MAXIMUM_RECORDS)
@@ -99,11 +108,46 @@ impl CrashSpool {
         }
     }
 
-    pub fn purge(&self) {
-        for path in self.owned_files() {
-            let _ = fs::remove_file(path);
+    pub fn purge(&self) -> Result<(), ()> {
+        for _ in 0..MAXIMUM_PURGE_ATTEMPTS {
+            if self.purge_once().is_ok() {
+                return Ok(());
+            }
         }
-        let _ = fs::remove_file(self.pending_path());
+        Err(())
+    }
+
+    fn purge_once(&self) -> Result<(), ()> {
+        #[cfg(test)]
+        if self
+            .purge_failures
+            .fetch_update(
+                std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Acquire,
+                |remaining| (remaining > 0).then(|| remaining - 1),
+            )
+            .is_ok()
+        {
+            return Err(());
+        }
+        let entries = fs::read_dir(&self.root).map_err(|_| ())?;
+        let mut failed = false;
+        for entry in entries {
+            let Ok(entry) = entry else {
+                failed = true;
+                continue;
+            };
+            let path = entry.path();
+            if id_from_path(&path).is_some() && fs::remove_file(path).is_err() {
+                failed = true;
+            }
+        }
+        if let Err(error) = fs::remove_file(self.pending_path())
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            failed = true;
+        }
+        if failed { Err(()) } else { Ok(()) }
     }
 
     pub fn pending_path(&self) -> PathBuf {
@@ -140,36 +184,48 @@ impl CrashSpool {
         let _ = fs::remove_file(path);
     }
 
-    fn maintain(&self) -> Result<(), ()> {
-        let mut files: Vec<_> = self
-            .owned_files()
-            .into_iter()
-            .filter_map(|path| {
-                let metadata = fs::symlink_metadata(&path).ok()?;
-                if !metadata.file_type().is_file() || metadata.file_type().is_symlink() {
-                    let _ = fs::remove_file(path);
-                    return None;
-                }
-                let modified = metadata.modified().unwrap_or(UNIX_EPOCH);
-                if SystemTime::now()
-                    .duration_since(modified)
-                    .unwrap_or_default()
-                    > RETENTION
-                {
-                    let _ = fs::remove_file(path);
-                    return None;
-                }
-                Some((path, modified, metadata.len()))
-            })
-            .collect();
-        files.sort_by_key(|(_, modified, _)| *modified);
-        let mut total: u64 = files.iter().map(|(_, _, length)| *length).sum();
-        while files.len() >= MAXIMUM_RECORDS || total > MAXIMUM_SPOOL_BYTES {
-            let (path, _, length) = files.remove(0);
-            let _ = fs::remove_file(path);
-            total = total.saturating_sub(length);
+    fn maintain(&self, incoming_bytes: u64) -> Result<(), ()> {
+        if incoming_bytes > MAXIMUM_SPOOL_BYTES {
+            return Err(());
+        }
+        let maximum_existing_records =
+            MAXIMUM_RECORDS.saturating_sub(usize::from(incoming_bytes > 0));
+        let maximum_existing_bytes = MAXIMUM_SPOOL_BYTES - incoming_bytes;
+        let entries = fs::read_dir(&self.root).map_err(|_| ())?;
+        let now = SystemTime::now();
+        let mut files = Vec::with_capacity(maximum_existing_records.saturating_add(1));
+        let mut total = 0_u64;
+        for entry in entries {
+            let path = entry.map_err(|_| ())?.path();
+            if id_from_path(&path).is_none() {
+                continue;
+            }
+            let metadata = fs::symlink_metadata(&path).map_err(|_| ())?;
+            if !metadata.file_type().is_file() || metadata.file_type().is_symlink() {
+                fs::remove_file(path).map_err(|_| ())?;
+                continue;
+            }
+            let modified = metadata.modified().unwrap_or(UNIX_EPOCH);
+            if now.duration_since(modified).unwrap_or_default() > RETENTION {
+                fs::remove_file(path).map_err(|_| ())?;
+                continue;
+            }
+            total = total.checked_add(metadata.len()).ok_or(())?;
+            files.push((path, modified, metadata.len()));
+            files.sort_by(|left, right| left.1.cmp(&right.1).then_with(|| left.0.cmp(&right.0)));
+            while files.len() > maximum_existing_records || total > maximum_existing_bytes {
+                let (path, _, length) = files.remove(0);
+                fs::remove_file(path).map_err(|_| ())?;
+                total = total.saturating_sub(length);
+            }
         }
         Ok(())
+    }
+
+    #[cfg(test)]
+    pub fn fail_next_purge_attempts_for_testing(&self, count: usize) {
+        self.purge_failures
+            .store(count, std::sync::atomic::Ordering::Release);
     }
 
     fn owned_files(&self) -> Vec<PathBuf> {
@@ -177,7 +233,6 @@ impl CrashSpool {
             return Vec::new();
         };
         entries
-            .take(MAXIMUM_RECORDS + 64)
             .filter_map(Result::ok)
             .map(|entry| entry.path())
             .filter(|path| id_from_path(path).is_some())
@@ -337,6 +392,15 @@ fn id_from_path(path: &Path) -> Option<String> {
 mod tests {
     use super::*;
 
+    fn actual_owned_files(root: &Path) -> Vec<PathBuf> {
+        fs::read_dir(root)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| id_from_path(path).is_some())
+            .collect()
+    }
+
     fn report() -> TelemetryCrashReportV1 {
         TelemetryCrashReportV1 {
             struct_size: size_of::<TelemetryCrashReportV1>() as u32,
@@ -417,6 +481,71 @@ mod tests {
         for _ in 0..(MAXIMUM_RECORDS + 8) {
             spool.write(&report(), &[]).unwrap();
         }
-        assert!(spool.owned_files().len() <= MAXIMUM_RECORDS);
+        assert!(actual_owned_files(directory.path()).len() <= MAXIMUM_RECORDS);
+    }
+
+    #[test]
+    fn unrelated_directory_clutter_cannot_hide_owned_files_from_purge() {
+        let directory = tempfile::tempdir().unwrap();
+        let spool = CrashSpool::open(directory.path()).unwrap();
+        for index in 0..(MAXIMUM_RECORDS + 256) {
+            fs::write(
+                directory
+                    .path()
+                    .join(format!("0000-unrelated-{index:04}.tmp")),
+                b"x",
+            )
+            .unwrap();
+        }
+        let owned = spool.path_for("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        fs::write(&owned, encode_record(&report(), &[], now_milliseconds())).unwrap();
+
+        spool.purge().unwrap();
+
+        assert!(!owned.exists());
+        assert!(directory.path().join("0000-unrelated-0000.tmp").exists());
+    }
+
+    #[test]
+    fn incoming_record_is_included_in_the_exact_byte_bound() {
+        let directory = tempfile::tempdir().unwrap();
+        let spool = CrashSpool::open(directory.path()).unwrap();
+        let incoming = encode_record(&report(), &[], now_milliseconds());
+        let existing_length = MAXIMUM_SPOOL_BYTES - incoming.len() as u64 + 1;
+        fs::write(
+            spool.path_for("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
+            vec![0_u8; existing_length as usize],
+        )
+        .unwrap();
+
+        spool.write(&report(), &[]).unwrap();
+
+        let total: u64 = actual_owned_files(directory.path())
+            .iter()
+            .map(|path| fs::metadata(path).unwrap().len())
+            .sum();
+        assert!(total <= MAXIMUM_SPOOL_BYTES, "spool uses {total} bytes");
+    }
+
+    #[test]
+    fn owned_name_flood_is_reduced_to_the_record_bound_despite_clutter() {
+        let directory = tempfile::tempdir().unwrap();
+        let spool = CrashSpool::open(directory.path()).unwrap();
+        for index in 0..(MAXIMUM_RECORDS + 256) {
+            fs::write(
+                directory
+                    .path()
+                    .join(format!("0000-unrelated-{index:04}.tmp")),
+                b"x",
+            )
+            .unwrap();
+        }
+        for index in 0..(MAXIMUM_RECORDS + 32) {
+            fs::write(spool.path_for(&format!("{index:032x}")), b"x").unwrap();
+        }
+
+        spool.write(&report(), &[]).unwrap();
+
+        assert!(actual_owned_files(directory.path()).len() <= MAXIMUM_RECORDS);
     }
 }
