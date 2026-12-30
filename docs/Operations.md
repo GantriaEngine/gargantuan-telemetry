@@ -36,3 +36,15 @@ Only current-process CPU percentage, resident memory, available thread count, an
 Categories are independent atomic bits. Enabling Crash Reports opens/recovers confined storage and installs the Windows observer; enabling Performance Snapshots does neither. Revocation immediately stops new category collection, purges its queue, restores/purges crash state when applicable, and stops the worker when neither category remains. Durable crash deletion makes at most three passes per call. If any owned entry cannot be enumerated or removed, revocation remains effective, retained cleanup state is retried by a later consent call or the first shutdown transition, and the call reports `STORAGE_UNAVAILABLE` rather than silently claiming deletion. A runtime already marked unhealthy still accepts each category's monotonic consent reduction independently and performs the same durable crash purge; it rejects any attempt to add a category while degraded. A request already handed to the OS may finish; completed/in-flight uploads cannot be recalled.
 
 Shutdown is thread-safe and idempotent. It rejects new collection, interrupts the worker/backoff, joins the single worker (bounded by the transport timeout when already in-flight), restores observer state, and leaves the dynamic library mapped. V1 is a one-initialization lifecycle per mapped process.
+
+## Independent calibration opt-in
+
+The [calibration table](ABI.md#optional-calibration-table) owns one
+process-local atomic word. It performs zero I/O, creates no workers,
+allocates no queue and has no timers, retries or flush operation.
+One successful offer exhausts the session allowance. Shutdown and reset
+require an explicit calibration revocation by the host. Omit the library
+or the export to run offline calibration alone. Startup, gameplay and
+the two V1 categories must remain available if this extension is absent.
+Only build with `--features calibration-test-sink` in isolated tests.
+Production and test builds both lack a calibration network path.

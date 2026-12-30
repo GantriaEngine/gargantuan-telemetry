@@ -65,6 +65,13 @@ static TelemetryInitializeV1 BaseInitialize(const char* Storage) {
 int main(int ArgumentCount, char** Arguments) {
     LibraryHandle Library;
     GetApiFn GetApi;
+    TelemetryStatus (GARGANTUAN_TELEMETRY_CALL *GetCalibration)(uint32_t, uint32_t, TelemetryCalibrationApiV1*);
+    struct {
+        TelemetryCalibrationApiV1 Table;
+        uint32_t Tail;
+    } Calibration;
+    TelemetryCalibrationSampleV1 Aggregate = {24, 1, 2, 1, 0, 0};
+    uint32_t ShortInput = 4;
     TelemetryApiV1 Api;
     TelemetryInitializeV1 Initialize;
     TelemetryCrashReportV1 Crash;
@@ -86,6 +93,25 @@ int main(int ArgumentCount, char** Arguments) {
 
     Library = OpenLibrary(Arguments[1]);
     CHECK(Library != NULL, "dynamic library load");
+    CHECK(sizeof(Aggregate) == 24 && offsetof(TelemetryCalibrationSampleV1, Reserved) == 20,
+          "calibration input layout");
+    CHECK(sizeof(Calibration.Table) == 8 + 2 * sizeof(void*) &&
+          offsetof(TelemetryCalibrationApiV1, Submit) == 8 + sizeof(void*), "calibration table layout");
+    Symbol = FindSymbol(Library, "GargantuanTelemetry_GetCalibrationApi");
+    CHECK(Symbol != NULL && sizeof(Symbol) == sizeof(GetCalibration), "independent calibration export");
+    memcpy(&GetCalibration, &Symbol, sizeof(GetCalibration));
+    memset(&Calibration, 0, sizeof(Calibration));
+    Calibration.Tail = 0xbaddecaf;
+    CHECK(GetCalibration(2, (uint32_t)sizeof(Calibration), &Calibration.Table) == TELEMETRY_UNSUPPORTED_ABI,
+          "wrong calibration ABI");
+    CHECK(GetCalibration(1, 1, &Calibration.Table) == TELEMETRY_INVALID_ARGUMENT, "short calibration API table");
+    CHECK(GetCalibration(1, (uint32_t)sizeof(Calibration), NULL) == TELEMETRY_INVALID_ARGUMENT, "null calibration table");
+    CHECK(GetCalibration(1, (uint32_t)sizeof(Calibration), &Calibration.Table) == TELEMETRY_OK,
+          "calibration API without V1");
+    CHECK(Calibration.Tail == 0xbaddecaf && Calibration.Table.StructSize == sizeof(Calibration.Table) &&
+          Calibration.Table.AbiVersion == 1 && Calibration.Table.SetConsent && Calibration.Table.Submit,
+          "calibration API prefix only");
+    CHECK(Calibration.Table.Submit(&Aggregate) == TELEMETRY_DISABLED, "no default calibration consent");
     Symbol = FindSymbol(Library, "GargantuanTelemetry_GetApi");
     CHECK(Symbol != NULL && sizeof(Symbol) == sizeof(GetApi), "exact discovery export");
     memcpy(&GetApi, &Symbol, sizeof(GetApi));
@@ -163,6 +189,24 @@ int main(int ArgumentCount, char** Arguments) {
     Performance.StructSize = (uint32_t)sizeof(Performance);
     Performance.AbiVersion = 1;
     CHECK(Api.SubmitPerformanceSnapshot(&Performance) == TELEMETRY_NOT_DUE, "early performance rejection");
+    CHECK(Calibration.Table.Submit(&Aggregate) == TELEMETRY_DISABLED, "performance consent stays separate");
+    CHECK(Calibration.Table.SetConsent(2) == TELEMETRY_INVALID_ARGUMENT, "invalid calibration consent");
+    CHECK(Calibration.Table.SetConsent(1) == TELEMETRY_OK, "explicit calibration opt-in");
+    CHECK(Calibration.Table.Submit(NULL) == TELEMETRY_INVALID_ARGUMENT, "null aggregate");
+    CHECK(Calibration.Table.Submit((const TelemetryCalibrationSampleV1*)&ShortInput) == TELEMETRY_INVALID_ARGUMENT,
+          "short aggregate");
+    Aggregate.Reserved = 1;
+    CHECK(Calibration.Table.Submit(&Aggregate) == TELEMETRY_INVALID_ARGUMENT, "reserved denied");
+    Aggregate.Reserved = 0;
+    Aggregate.SyncCostBand = 3;
+    CHECK(Calibration.Table.Submit(&Aggregate) == TELEMETRY_INVALID_ARGUMENT, "unknown bucket denied");
+    Aggregate.SyncCostBand = 0;
+    CHECK(Calibration.Table.Submit(&Aggregate) == TELEMETRY_OK, "in-memory aggregate");
+    CHECK(Calibration.Table.Submit(&Aggregate) == TELEMETRY_NOT_DUE, "single aggregate limit");
+    CHECK(Calibration.Table.SetConsent(0) == TELEMETRY_OK && Calibration.Table.Submit(&Aggregate) == TELEMETRY_DISABLED,
+          "calibration revocation");
+    CHECK(Calibration.Table.SetConsent(1) == TELEMETRY_DISABLED, "no restart after revocation");
+    CHECK(Api.GetPerformanceSchedule(&Schedule) == TELEMETRY_OK, "other categories stay active");
     CHECK(Api.FlushBestEffort(1) == TELEMETRY_OK, "bounded flush");
     CHECK(Api.SetConsent(0, 0) == TELEMETRY_OK, "full revocation");
     CHECK(Api.Shutdown() == TELEMETRY_OK, "shutdown");
