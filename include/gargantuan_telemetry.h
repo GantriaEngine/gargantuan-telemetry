@@ -152,6 +152,30 @@ typedef struct TelemetryApiV1 {
 GARGANTUAN_TELEMETRY_EXPORT TelemetryStatus GARGANTUAN_TELEMETRY_CALL
 GargantuanTelemetry_GetApi(uint32_t RequestedAbi, uint32_t ApiStructSize, TelemetryApiV1* Api);
 
+/* Optional, separate from V1 events and initialization. One in-memory aggregate,
+   no transport, no spool. Each field is a closed band (0, 1, or 2). */
+#define GARGANTUAN_CALIBRATION_ABI_V1 UINT32_C(1)
+typedef struct TelemetryCalibrationSampleV1 {
+    uint32_t StructSize;
+    uint32_t AbiVersion;
+    uint32_t UploadCostBand;
+    uint32_t SubmitCostBand;
+    uint32_t SyncCostBand;
+    uint32_t Reserved;
+} TelemetryCalibrationSampleV1;
+
+typedef TelemetryStatus (GARGANTUAN_TELEMETRY_CALL *TelemetryCalibrationConsentFn)(uint32_t Enabled);
+typedef TelemetryStatus (GARGANTUAN_TELEMETRY_CALL *TelemetryCalibrationSubmitFn)(const TelemetryCalibrationSampleV1* Sample);
+typedef struct TelemetryCalibrationApiV1 {
+    uint32_t StructSize;
+    uint32_t AbiVersion;
+    TelemetryCalibrationConsentFn SetConsent;
+    TelemetryCalibrationSubmitFn Submit;
+} TelemetryCalibrationApiV1;
+
+GARGANTUAN_TELEMETRY_EXPORT TelemetryStatus GARGANTUAN_TELEMETRY_CALL
+GargantuanTelemetry_GetCalibrationApi(uint32_t RequestedAbi, uint32_t ApiStructSize, TelemetryCalibrationApiV1* Api);
+
 #ifdef __cplusplus
 }
 #endif

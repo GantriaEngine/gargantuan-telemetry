@@ -41,3 +41,37 @@ Invalid caller input and storage/transport failures are operation-local unless t
 ## Layout proof
 
 Rust unit tests, `tests/native/abi_harness.c`, and the standalone C# smoke project verify sizes, offsets, numeric values, calling convention, export discovery, short/large negotiation, and function pointers. The C and C# consumers use no Gargantuan host headers or assemblies.
+
+## Optional calibration table
+
+`GargantuanTelemetry_GetCalibrationApi` is an independent optional C export.
+A missing symbol disables this capability alone. The original GetApi,
+its major version and the full V1 table retain their meanings and binary
+layouts. The C header defines the separate table. Call with version 1
+and writable capacity of at least `sizeof(TelemetryCalibrationApiV1)`.
+Only that prefix is written on success. Negotiation has no side effects.
+
+- `SetConsent(1)` grants this category only. It never infers consent from
+  V1. Repeating the grant cannot refresh the one-record allowance.
+  `SetConsent(0)` atomically purges and permanently closes the slot for
+  this mapped session. Repeating revocation succeeds. Later grants are
+  refused with DISABLED. Other values return INVALID_ARGUMENT.
+- `Submit` takes a borrowed, aligned native input of exactly 24 bytes.
+  Provide a readable size word and, if that size is 24, the entire
+  structure. It rejects missing or invalid input, nonzero reserved fields,
+  other versions and unrecognized bands with INVALID_ARGUMENT. A closed
+  slot returns DISABLED before accessing the input. Success stores the
+  [four allowed bytes](PrivacySchema.md#calibration-aggregate) once.
+  Further valid submissions return NOT_DUE. No call retries or waits.
+- V1 initialization and V1 shutdown have no authority over this independent
+  opt-in. The single process owner must revoke it at opt-out, reset and
+  shutdown before releasing the library. Revocation and admission share
+  one atomic word. A competing submission cannot restore purged content.
+
+The calibration ABI has a Rust layout and exhaustive payload test and
+a native C conformance test. Existing C# V1 clients require no change.
+The optional `calibration-test-sink` Cargo feature exposes
+`GargantuanTelemetry_TestReadCalibration(uint8_t*, uint32_t)` for local
+qualification. It copies the four bytes only into a valid four-byte
+destination and returns DISABLED for an empty slot. Never distribute
+the test build.

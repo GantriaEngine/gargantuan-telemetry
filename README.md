@@ -13,7 +13,12 @@ targets:
 
 This repository contains the standalone Gargantuan Telemetry V1 implementation and its normative C ABI. The Rust library, C consumer harness, C# binding/smoke harness, privacy schema, bounded queue/worker, coarse process metrics, HTTPS transport, crash spool, and Windows unhandled-crash observer are implemented here.
 
-Engine, Studio, EditorHost, Node, and MCP integration remain future consumer work and are intentionally absent.
+Engine and EditorHost have an executable-adjacent V1 adapter in the Engine
+repository. See its `devdocs/CurrentArchitecture/TelemetryIntegration.md`.
+Consumers own their consent controls. The separate optional calibration
+table described in [the ABI](docs/ABI.md#optional-calibration-table) is
+an in-memory sink. It has no network delivery. Existing V1 consent never
+enables it.
 
 ## Build and verify
 
